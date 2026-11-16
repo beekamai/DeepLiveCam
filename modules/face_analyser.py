@@ -1,17 +1,15 @@
 import os
-import shutil
 from typing import Any
 import insightface
 import threading
 
 import modules.globals
 from modules.enhancer_registry import KEYS as ENHANCER_KEYS
-from modules import imread_unicode, imwrite_unicode
+from modules import imread_unicode
 from tqdm import tqdm
 from modules.typing import Frame
 from modules.cluster_analysis import find_cluster_centroids, find_closest_centroid
-from modules.utilities import get_temp_directory_path, create_temp, extract_frames, clean_temp, get_temp_frame_paths
-from pathlib import Path
+from modules.utilities import create_temp, extract_frames, clean_temp, get_temp_frame_paths
 
 FACE_ANALYSER = None
 FACE_ANALYSER_LOCK = threading.Lock()
@@ -390,7 +388,6 @@ def get_unique_faces_from_target_video() -> Any:
 
             modules.globals.source_target_map[i]['target_faces_in_frame'] = temp
 
-        # dump_faces(centroids, frame_face_embeddings)
         default_target_face()
     except ValueError:
         return None
@@ -422,24 +419,3 @@ def default_target_face():
                         'cv2' : target_frame[int(y_min):int(y_max), int(x_min):int(x_max)],
                         'face' : best_face
                         }
-
-
-def dump_faces(centroids: Any, frame_face_embeddings: list):
-    temp_directory_path = get_temp_directory_path(modules.globals.target_path)
-
-    for i in range(len(centroids)):
-        if os.path.exists(temp_directory_path + f"/{i}") and os.path.isdir(temp_directory_path + f"/{i}"):
-            shutil.rmtree(temp_directory_path + f"/{i}")
-        Path(temp_directory_path + f"/{i}").mkdir(parents=True, exist_ok=True)
-
-        for frame in tqdm(frame_face_embeddings, desc=f"Copying faces to temp/./{i}"):
-            temp_frame = imread_unicode(frame['location'])
-
-            j = 0
-            for face in frame['faces']:
-                if face['target_centroid'] == i:
-                    x_min, y_min, x_max, y_max = face['bbox']
-
-                    if temp_frame[int(y_min):int(y_max), int(x_min):int(x_max)].size > 0:
-                        imwrite_unicode(temp_directory_path + f"/{i}/{frame['frame']}_{j}.png", temp_frame[int(y_min):int(y_max), int(x_min):int(x_max)])
-                j += 1

@@ -7,7 +7,6 @@ from modules.enhancer_registry import KEYS as ENHANCER_KEYS
 from modules.swapper_registry import DEFAULT_KEY as DEFAULT_SWAPPER_KEY
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-WORKFLOW_DIR = os.path.join(ROOT_DIR, "workflow")
 
 # Canonical media extensions, defined once so the file dialogs and
 # has_image_extension never drift. GIF is intentionally excluded: OpenCV's
@@ -54,8 +53,6 @@ video_quality: int | None = None # Typically a CRF value or bitrate
 # Live Mode Options
 live_mirror: bool = False
 live_resizable: bool = True
-camera_input_combobox: Any | None = None # Placeholder for UI element if needed
-webcam_preview_running: bool = False
 show_fps: bool = False
 
 # System Configuration
@@ -137,16 +134,12 @@ head_yaw_limit: int = 55
 head_pitch_limit: int = 35
 
 # Face Swapper Specific Options
-face_swapper_enabled: bool = True # General toggle for the swapper processor
 opacity: float = 1.0              # Blend factor for the swapped face (0.0-1.0)
 sharpness: float = 0.0            # Sharpness enhancement for swapped face (0.0-1.0+)
 
 # Mouth Mask Options
 mouth_mask: bool = False           # Enable mouth area masking/pasting
 show_mouth_mask_box: bool = False  # Visualize the mouth mask area (for debugging)
-mask_feather_ratio: int = 12       # Denominator for feathering calculation (higher = smaller feather)
-mask_down_size: float = 0.1        # Expansion factor for lower lip mask (relative)
-mask_size: float = 1.0             # Expansion factor for upper lip mask (relative)
 mouth_mask_size: float = 0.0       # Mouth mask size (0-100; 0=off, 100=mouth to chin)
 
 # --- START: Added for Frame Interpolation ---

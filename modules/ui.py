@@ -1220,7 +1220,6 @@ class MainWindow(QMainWindow):
         self._fader_target = 0.0 if start > 0.5 else 1.0
         self._fader_from = start
         self._fader_t0 = time.perf_counter()
-        modules.globals.face_swapper_enabled = True
         self.btn_fader.setText(_("Stop fade"))
         self._fader_timer.start()
 
@@ -1969,10 +1968,8 @@ class MainWindow(QMainWindow):
             modules.globals.fp_ui["face_enhancer"] = False
             update_status("Transparency set to 0% - Face swapping disabled.")
         elif pct == 100:
-            modules.globals.face_swapper_enabled = True
             update_status("Transparency set to 100%.")
         else:
-            modules.globals.face_swapper_enabled = True
             update_status(f"Transparency set to {pct}%")
 
     def _on_sharpness_change(self, value: float) -> None:
