@@ -41,8 +41,8 @@ keep_frames: bool = False
 many_faces: bool = False         # Process all detected faces with default source
 map_faces: bool = False          # Use source_target_map or simple_map for specific swaps
 poisson_blend: bool = False      # Enable Poisson Blending for smoother face swaps
-# "Fix Blueish Cam": swaps R/B on video-file preview frames and on the NSFW
-# check's input; the live camera is not affected.
+# "Fix Blueish Cam": swaps R/B on video-file preview frames and on the frame
+# the preview's NSFW check reads. Live camera and output files are unaffected.
 color_correction: bool = False
 nsfw_filter: bool = False
 
