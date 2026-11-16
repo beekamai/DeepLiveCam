@@ -157,7 +157,6 @@ def _align_face(
     if affine_matrix is None:
         return None, None
 
-    # Warp the face to the aligned position
     aligned_face = cv2.warpAffine(
         frame,
         affine_matrix,
@@ -191,8 +190,8 @@ def _paste_back(
     Paste an enhanced (aligned) face back onto the original frame using the
     inverse affine transform with feathered-edge blending.
 
-    Optimized: operates on a tight crop around the face bbox instead of the
-    full frame, and uses GPU for blending when available.
+    Works on a tight crop around the face bbox instead of the full frame,
+    and blends on the GPU when torch has CUDA.
     """
     h, w = frame.shape[:2]
     inv_matrix = cv2.invertAffineTransform(affine_matrix)
@@ -325,7 +324,6 @@ def enhance_face(temp_frame: Frame, detected_faces=None) -> Frame:
     except (ValueError, TypeError, IndexError):
         align_size = 512
 
-    # Use pre-detected faces if available, otherwise detect
     faces = detected_faces if detected_faces is not None else get_many_faces(temp_frame)
     if not faces:
         return temp_frame

@@ -94,9 +94,7 @@ def optimize_for_coreml(model_path: str, input_shape: tuple = None) -> str:
     return optimized_path
 
 
-# ---------------------------------------------------------------------------
-# Pass 1: Fold Shape → Gather chains into constants
-# ---------------------------------------------------------------------------
+# ── Pass 1: fold Shape → Gather chains into constants ────────────────────
 
 def _fold_shape_gather(model, input_shape) -> bool:
     """Replace dynamic Shape→Gather chains with constants when input size is known.
@@ -206,13 +204,10 @@ def _fold_shape_gather(model, input_shape) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# Pass 2: Decompose Pad(reflect) → Slice + Concat
-#
+# ── Pass 2: decompose Pad(reflect) → Slice + Concat ──────────────────────
 # TEMPORARY: fixed upstream in microsoft/onnxruntime#28073 (merged 2026-04-20).
 # Once the ORT floor is >= 1.26.0, MLProgram handles Pad(mode=reflect) natively
 # via MIL tensor_operation.pad and this entire pass can be deleted.
-# ---------------------------------------------------------------------------
 
 def _decompose_reflect_pad(model) -> bool:
     """Rewrite Pad(reflect) as Slice+Concat sequences CoreML can handle."""
@@ -348,9 +343,7 @@ def _decompose_reflect_pad(model) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# Pass 3: Decompose Split → Slice pairs
-# ---------------------------------------------------------------------------
+# ── Pass 3: decompose Split → Slice pairs ────────────────────────────────
 
 def _decompose_split(model) -> bool:
     """Rewrite Split(axis=1) as Slice pairs that CoreML can handle.
@@ -423,9 +416,7 @@ def _decompose_split(model) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# Pass 4: Widen scalar Gather indices to [1] + Squeeze
-#
+# ── Pass 4: widen scalar Gather indices to [1] + Squeeze ─────────────────
 # TEMPORARY: filed upstream as microsoft/onnxruntime#28180. ORT's CoreML EP
 # GatherOpBuilder::IsOpSupportedImpl rejects rank-0 (scalar) indices with
 # `Gather does not support scalar 'indices'`. The builder's own comment
@@ -434,7 +425,6 @@ def _decompose_split(model) -> bool:
 # family models (GFPGAN is the hot example — 16 per-layer style-code
 # slices) don't split the CoreML subgraph. Once the upstream fix ships
 # and the ORT floor is raised, delete this pass.
-# ---------------------------------------------------------------------------
 
 def _rewrite_scalar_gather(model) -> bool:
     """Rewrite Gather(data, scalar_idx) as Gather(data, [scalar_idx]) + Squeeze.
@@ -528,9 +518,7 @@ def _rewrite_scalar_gather(model) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+# ── helpers ──────────────────────────────────────────────────────────────
 
 def _preserve_emap_position(model, numpy_helper):
     """Keep the insightface emap (512×512 matrix) as the last initializer."""

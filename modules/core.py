@@ -1,6 +1,6 @@
 import os
 import sys
-# single thread doubles cuda performance - needs to be set before torch import
+# OMP_NUM_THREADS only takes effect when set before torch is imported.
 if any(arg.startswith('--execution-provider') for arg in sys.argv):
     os.environ['OMP_NUM_THREADS'] = '6'
 # reduce tensorflow log level
@@ -100,8 +100,8 @@ def parse_args() -> None:
     modules.globals.lang = args.lang
 
     # The argparse default (None) avoids evaluating suggest_execution_threads()
-    # before providers are decoded, and deprecated-arg overrides above may
-    # have already set execution_threads.
+    # before providers are decoded; the deprecated --cpu-cores/--gpu-threads
+    # below still override the result.
     if modules.globals.execution_threads is None:
         modules.globals.execution_threads = suggest_execution_threads()
 
@@ -117,7 +117,7 @@ def parse_args() -> None:
             print(f"[calibration] profile not found: {args.calibration_profile}")
     modules.globals.face_tracking = not args.no_face_tracking
 
-    #for ENHANCER tumblers:
+    # One fp_ui flag per enhancer, on when it was named in --frame-processor.
     for enhancer_key in ENHANCER_KEYS:
         modules.globals.fp_ui[enhancer_key] = enhancer_key in args.frame_processor
 
@@ -175,7 +175,6 @@ def suggest_execution_threads() -> int:
     """Suggest optimal thread count based on hardware and execution provider."""
     import os
     
-    # Get CPU count
     cpu_count = os.cpu_count() or 4
     
     if 'DmlExecutionProvider' in modules.globals.execution_providers:
@@ -192,7 +191,7 @@ def suggest_execution_threads() -> int:
 
 
 def limit_resources() -> None:
-    # prevent tensorflow memory leak
+    # stop TensorFlow from reserving all GPU memory up front
     if HAS_TENSORFLOW:
         gpus = tensorflow.config.experimental.list_physical_devices('GPU')
         for gpu in gpus:
@@ -385,9 +384,6 @@ def run() -> None:
     for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
         if not frame_processor.pre_check():
             return
-    # Pre-load face analyser in main thread before GUI starts
-    #from modules.face_analyser import get_face_analyser
-    #get_face_analyser()
     limit_resources()
     if modules.globals.headless:
         start()

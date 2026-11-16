@@ -17,7 +17,11 @@ TEMP_DIRECTORY = "temp"
 
 
 def run_ffmpeg(args: List[str]) -> bool:
-    """Run ffmpeg with hardware acceleration and optimized settings."""
+    """Run ffmpeg with ``-hwaccel auto`` plus ``args``.
+
+    Returns True on success; on failure prints ffmpeg's output and returns
+    False.
+    """
     commands = [
         "ffmpeg",
         "-hide_banner",
@@ -62,7 +66,7 @@ def detect_fps(target_path: str) -> float:
 
 
 def extract_frames(target_path: str) -> None:
-    """Extract frames with hardware acceleration and optimized settings."""
+    """Extract every frame of ``target_path`` as numbered PNGs in its temp dir."""
     temp_directory_path = get_temp_directory_path(target_path)
     
     # Write a contiguous image sequence so the later "%04d.png" input pattern
@@ -78,15 +82,17 @@ def extract_frames(target_path: str) -> None:
 
 
 def create_video(target_path: str, fps: float = 30.0) -> bool:
-    """Create video with hardware-accelerated encoding and optimized settings."""
+    """Encode the temp PNG sequence into the temp video; True if it was written.
+
+    With a CUDA or DirectML provider active, libx264/libx265 become NVENC/AMF,
+    falling back to the software encoder if the hardware one fails.
+    """
     temp_output_path = get_temp_output_path(target_path)
     temp_directory_path = get_temp_directory_path(target_path)
     
-    # Determine optimal encoder based on available hardware
     encoder = modules.globals.video_encoder
     encoder_options = []
     
-    # GPU-accelerated encoding options
     if 'CUDAExecutionProvider' in modules.globals.execution_providers:
         # NVIDIA GPU encoding
         if encoder == 'libx264':
@@ -111,7 +117,6 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
     elif 'DmlExecutionProvider' in modules.globals.execution_providers:
         # AMD/Intel GPU encoding (DirectML on Windows)
         if encoder == 'libx264':
-            # Try AMD AMF encoder
             encoder = 'h264_amf'
             encoder_options = [
                 "-quality", "quality",  # Quality mode
@@ -128,7 +133,7 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
                 "-qp_p", str(modules.globals.video_quality),
             ]
     else:
-        # CPU encoding with optimized settings
+        # CPU encoding
         if encoder == 'libx264':
             encoder_options = [
                 "-preset", "medium",  # Balance speed/quality
@@ -148,17 +153,14 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
                 "-cpu-used", "2",  # Speed vs quality (0-5, lower=slower/better)
             ]
     
-    # Build ffmpeg command
     ffmpeg_args = [
         "-r", str(fps),
         "-i", os.path.join(temp_directory_path, "%04d.png"),
         "-c:v", encoder,
     ]
     
-    # Add encoder-specific options
     ffmpeg_args.extend(encoder_options)
     
-    # Add common options
     ffmpeg_args.extend([
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",  # Enable fast start for web playback
@@ -171,7 +173,6 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
     success = run_ffmpeg(ffmpeg_args)
     
     if not success and encoder in ['h264_nvenc', 'hevc_nvenc', 'h264_amf', 'hevc_amf']:
-        # Fallback to software encoding
         print(f"Hardware encoding with {encoder} failed, falling back to software encoding...")
         fallback_encoder = 'libx264' if 'h264' in encoder else 'libx265'
         ffmpeg_args_fallback = [
@@ -294,7 +295,8 @@ def conditional_download(download_directory_path: str, urls: List[str]) -> None:
         if not os.path.exists(download_file_path):
             request = urllib.request.Request(url)
             
-            # Create a specific SSL context for macOS to avoid globally disabling verification
+            # On macOS, skip certificate verification for this request only
+            # rather than disabling it globally.
             ctx = None
             if platform.system().lower() == "darwin":
                 ctx = ssl._create_unverified_context()

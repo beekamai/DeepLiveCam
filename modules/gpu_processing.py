@@ -1,11 +1,11 @@
-# --- START OF FILE gpu_processing.py ---
 """
 GPU-accelerated image processing using OpenCV CUDA (cv2.cuda.GpuMat).
 
 Provides drop-in replacements for common cv2 functions.  When OpenCV is built
-with CUDA support the functions transparently upload → process → download via
-GpuMat; otherwise they fall back to the regular CPU path so the rest of the
-codebase never has to care whether CUDA is available.
+with CUDA support and ``OPENCV_CUDA_PROCESSING=1`` is set, the functions
+upload → process → download via GpuMat; otherwise they fall back to the
+regular CPU path so the rest of the codebase never has to care whether CUDA
+is available.
 
 Usage
 -----
@@ -23,9 +23,7 @@ import cv2
 import numpy as np
 from typing import Tuple
 
-# ---------------------------------------------------------------------------
-# CUDA availability detection (evaluated once at import time)
-# ---------------------------------------------------------------------------
+# CUDA availability detection (evaluated once at import time).
 CUDA_AVAILABLE: bool = False
 
 # OpenCV CUDA per-operation acceleration is DISABLED by default.
@@ -48,10 +46,6 @@ if os.environ.get("OPENCV_CUDA_PROCESSING") == "1":
     except Exception:
         pass
 
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
 
 def _ensure_uint8(img: np.ndarray) -> np.ndarray:
     """Clip and convert to uint8 if necessary."""
@@ -78,10 +72,6 @@ def _cv_type_for(img: np.ndarray) -> int:
         return cv2.CV_8UC4
     return cv2.CV_8UC3  # fallback
 
-
-# ---------------------------------------------------------------------------
-# Public API – Gaussian Blur
-# ---------------------------------------------------------------------------
 
 def gpu_gaussian_blur(
     src: np.ndarray,
@@ -111,10 +101,6 @@ def gpu_gaussian_blur(
     return cv2.GaussianBlur(src, ksize, sigma_x, sigmaY=sigma_y)
 
 
-# ---------------------------------------------------------------------------
-# Public API – addWeighted
-# ---------------------------------------------------------------------------
-
 def gpu_add_weighted(
     src1: np.ndarray,
     alpha: float,
@@ -138,10 +124,6 @@ def gpu_add_weighted(
 
     return cv2.addWeighted(src1, alpha, src2, beta, gamma)
 
-
-# ---------------------------------------------------------------------------
-# Public API – Unsharp-mask sharpening
-# ---------------------------------------------------------------------------
 
 def gpu_sharpen(
     src: np.ndarray,
@@ -177,10 +159,6 @@ def gpu_sharpen(
     sharpened = cv2.addWeighted(src, 1.0 + strength, blurred, -strength, 0)
     return np.clip(sharpened, 0, 255).astype(np.uint8)
 
-
-# ---------------------------------------------------------------------------
-# Public API – Resize
-# ---------------------------------------------------------------------------
 
 # Map common cv2 interpolation flags to their CUDA equivalents
 _INTERP_MAP = {
@@ -223,10 +201,6 @@ def gpu_resize(
     return cv2.resize(src, dsize, fx=fx, fy=fy, interpolation=interpolation)
 
 
-# ---------------------------------------------------------------------------
-# Public API – Color conversion
-# ---------------------------------------------------------------------------
-
 def gpu_cvt_color(
     src: np.ndarray,
     code: int,
@@ -247,10 +221,6 @@ def gpu_cvt_color(
 
     return cv2.cvtColor(src, code)
 
-
-# ---------------------------------------------------------------------------
-# Public API – Flip
-# ---------------------------------------------------------------------------
 
 def gpu_flip(
     src: np.ndarray,
@@ -274,12 +244,6 @@ def gpu_flip(
     return cv2.flip(src, flip_code)
 
 
-# ---------------------------------------------------------------------------
-# Convenience: check at runtime whether GPU path is active
-# ---------------------------------------------------------------------------
-
 def is_gpu_accelerated() -> bool:
     """Return ``True`` when the CUDA path will be used."""
     return CUDA_AVAILABLE
-
-# --- END OF FILE gpu_processing.py ---

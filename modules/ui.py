@@ -651,7 +651,7 @@ def check_and_ignore_nsfw(target, destroy: Optional[Callable] = None) -> bool:
     return False
 
 
-# ─── camera enumeration (unchanged from tk version) ──────────────────────
+# ─── camera enumeration ──────────────────────────────────────────────────
 
 
 OBS_VIRTUALCAM_CLSID = "{A3FCE0F5-3493-419F-958A-ABA1250EC20B}"

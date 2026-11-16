@@ -1,5 +1,3 @@
-# --- START OF FILE globals.py ---
-
 import os
 from typing import List, Dict, Any
 
@@ -43,12 +41,14 @@ keep_frames: bool = False
 many_faces: bool = False         # Process all detected faces with default source
 map_faces: bool = False          # Use source_target_map or simple_map for specific swaps
 poisson_blend: bool = False      # Enable Poisson Blending for smoother face swaps
-color_correction: bool = False   # Enable color correction (implementation specific)
+# "Fix Blueish Cam": swaps R/B on video-file preview frames and on the NSFW
+# check's input; the live camera is not affected.
+color_correction: bool = False
 nsfw_filter: bool = False
 
 # Video Output Options
 video_encoder: str | None = None
-video_quality: int | None = None # Typically a CRF value or bitrate
+video_quality: int | None = None # encoder CRF / CQ / QP, 0-51 (--video-quality)
 
 # Live Mode Options
 live_mirror: bool = False
@@ -56,13 +56,13 @@ live_resizable: bool = True
 show_fps: bool = False
 
 # System Configuration
-max_memory: int | None = None        # Memory limit in GB? (Needs clarification)
+max_memory: int | None = None        # RAM cap in GB, see core.limit_resources()
 execution_providers: List[str] = []  # e.g., ['CUDAExecutionProvider', 'CPUExecutionProvider']
-execution_threads: int | None = None # Number of threads for CPU execution
-headless: bool | None = None         # Run without UI?
+execution_threads: int | None = None # frame-processing and ffmpeg threads
+headless: bool | None = None         # truthy when -s/-t/-o is given: no window
 log_level: str = "error"             # Logging level (e.g., 'debug', 'info', 'warning', 'error')
 
-# Face Processor UI Toggles (Example)
+# Enhancer switches by frame-processor key, and the selected swap model.
 fp_ui: Dict[str, bool] = {key: False for key in ENHANCER_KEYS}
 face_swapper_model: str = DEFAULT_SWAPPER_KEY
 # Face crop used by the ONNX enhancers: "legacy" is Deep-Live-Cam's tight crop
@@ -142,12 +142,10 @@ mouth_mask: bool = False           # Enable mouth area masking/pasting
 show_mouth_mask_box: bool = False  # Visualize the mouth mask area (for debugging)
 mouth_mask_size: float = 0.0       # Mouth mask size (0-100; 0=off, 100=mouth to chin)
 
-# --- START: Added for Frame Interpolation ---
+# Temporal smoothing of the output (face_swapper.apply_post_processing); it
+# only runs for a weight strictly between 0 and 1, so it is off by default.
 enable_interpolation: bool = True # Toggle temporal smoothing
 interpolation_weight: float = 0  # Blend weight for current frame (0.0-1.0). Lower=smoother.
-# --- END: Added for Frame Interpolation ---
-
-# --- END OF FILE globals.py ---
 
 import threading
 dml_lock = threading.Lock()

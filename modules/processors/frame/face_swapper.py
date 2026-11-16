@@ -29,18 +29,16 @@ LAST_PASTE = {"alpha": None, "affine": None}
 THREAD_LOCK = threading.Lock()
 NAME = "DLC.FACE-SWAPPER"
 
-# --- START: Added for Interpolation ---
 PREVIOUS_FRAME_RESULT = None # Stores the final processed frame from the previous step
-# --- END: Added for Interpolation ---
 
-# --- Poisson blend (ported from deep-live-cam-gumroad-edition) ---
-# Root-cause fix for the "wobble": the blend mask is NOT built from the
-# independently-detected 106-pt landmarks (they jitter sub-pixel every frame
-# and seamlessClone is hyper-sensitive to its mask boundary). Instead it is
-# derived from the swap's OWN affine transform (M) + the swapped pixels
-# (bgr_fake), so the mask is locked exactly to where the swapped face was
-# placed — no independent jitter source, no EMA, no lag. The mask is cached
-# when the face is nearly still so an identical array is reused (zero wobble).
+# --- Poisson blend ---
+# The blend mask is NOT built from the independently-detected 106-pt
+# landmarks (they jitter sub-pixel every frame and seamlessClone is
+# hyper-sensitive to its mask boundary). Instead it is the aligned-space
+# ellipse warped back through the swap's OWN affine transform (M), so the
+# mask is locked exactly to where the swapped face was placed — no
+# independent jitter source, no lag. The bbox-ellipse fallback is cached by
+# size, so a face that keeps its size reuses an identical array (zero wobble).
 _ELLIPTICAL_MASK_CACHE: dict = {}
 _poisson_cached_mask: Optional[np.ndarray] = None
 _poisson_cached_key: Optional[tuple] = None
@@ -160,7 +158,7 @@ def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
                         return swapped_frame
             except Exception:
                 pass  # fall through to the robust bbox-ellipse path below
-        # ---- Fallback: bbox-ellipse (defensive, cached when still) ----
+        # ---- Fallback: bbox-ellipse (defensive, cached by size) ----
         if not hasattr(target_face, 'bbox') or target_face.bbox is None:
             return swapped_frame
         x1, y1, x2, y2 = target_face.bbox.astype(int)
@@ -183,8 +181,8 @@ def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
         center = (center_x, center_y)
         if center_x - radius_x < 0 or center_x + radius_x >= w or center_y - radius_y < 0 or (center_y + radius_y >= h):
             return swapped_frame
-        # Reuse the cached ellipse while the face is still — identical mask,
-        # zero wobble.
+        # Reuse the cached ellipse while the bbox keeps its size — identical
+        # mask, zero wobble.
         rx0, ry0 = center_x - radius_x, center_y - radius_y
         mask_key = (radius_x, radius_y)
         if _poisson_cached_key == mask_key and _poisson_cached_mask is not None:
@@ -207,10 +205,8 @@ models_dir = os.path.join(
 )
 
 def pre_check() -> bool:
-    # Use models_dir instead of abs_dir to save to the correct location
     download_directory_path = models_dir
 
-    # Make sure the models directory exists, catch permission errors if they occur
     try:
         os.makedirs(download_directory_path, exist_ok=True)
     except OSError as e:
@@ -283,14 +279,12 @@ def pre_start() -> bool:
             return False
         return get_face_swapper() is not None
 
-    # Check for either model variant
     fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
     fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
     if not os.path.exists(fp16_path) and not os.path.exists(fp32_path):
         update_status(f"Model not found in {models_dir}. Please download inswapper_128.onnx.", NAME)
         return False
 
-    # Try to get the face swapper to ensure it loads correctly
     if get_face_swapper() is None:
         # Error message already printed within get_face_swapper
         return False
@@ -465,7 +459,7 @@ def _get_soft_alpha(size: int) -> np.ndarray:
     the feather radius scales naturally with the affine transform.
     """
     if _paste_cache['alpha_size'] != size:
-        # Elliptical (not square) template — matches the gumroad edition's
+        # Elliptical (not square) template, same geometry as
         # _create_elliptical_mask. A full/eroded square leaves the aligned
         # crop's corners near-opaque, so the swapped square's straight edges
         # show as a visible box on the face. An ellipse (axes 0.44*size) zeroes
@@ -653,7 +647,7 @@ def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray,
         target_img[y1p:y2p, x1p:x2p] = blended
     else:
         # Fused uint8 blend via cv2 SIMD — no float32 round-trip.
-        # Measured ~7-8× faster than the old numpy float32 path on a 1000×1000 crop.
+        # Measured ~7-8× faster than a numpy float32 blend on a 1000×1000 crop.
         alpha_3c = cv2.merge([alpha_crop, alpha_crop, alpha_crop])
         inv_alpha = 255 - alpha_3c
         a_fake = cv2.multiply(bgr_fake_crop, alpha_3c, scale=1.0 / 255.0)
@@ -664,13 +658,18 @@ def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray,
 
 
 def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
-    """Optimized face swapping with better memory management and performance."""
+    """Swap ``source_face`` onto ``target_face`` in ``temp_frame``.
+
+    Returns the composed frame with the reveal and occlusion masks, the pose
+    fade, the optional Poisson blend and the opacity applied, or the frame
+    unswapped when there is no model, no usable face, or the pose is past the
+    calibrated limits.
+    """
     face_swapper = get_face_swapper()
     if face_swapper is None:
         update_status("Face swapper model not loaded or failed to load. Skipping swap.", NAME)
         return temp_frame
 
-    # Safety check for faces
     if target_face is None:
         return temp_frame
     if needs_source_face():
@@ -691,8 +690,8 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
     if pose_alpha <= 0.01:
         return temp_frame
 
-    # _fast_paste_back writes in-place on the GPU path.  Only copy when
-    # mouth_mask or opacity < 1 need an unmodified original.
+    # _fast_paste_back writes into temp_frame in place; copy the frame only
+    # when a later step needs the unmodified original.
     opacity = getattr(modules.globals, "opacity", 1.0)
     opacity = max(0.0, min(1.0, opacity))
     mouth_mask_enabled = getattr(modules.globals, "mouth_mask", False)
@@ -714,7 +713,7 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
         if not temp_frame.flags['C_CONTIGUOUS']:
             temp_frame = np.ascontiguousarray(temp_frame)
 
-        # Use paste_back=False and our optimized paste-back
+        # paste_back=False: _fast_paste_back below pastes the crop.
         model_mask = None
         if getattr(face_swapper, "returns_mask", False):
             # Identity-baked models (DFM) return their own face mask, which
@@ -738,8 +737,8 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
         if not isinstance(bgr_fake, np.ndarray):
             return original_frame
 
-        # Pass a dummy aimg with correct shape — _fast_paste_back only uses aimg.shape
-        # to create the white mask. Avoids redundant norm_crop2 (~0.6ms).
+        # _fast_paste_back only reads aimg.shape, so an empty array of the right
+        # size stands in for the aligned crop and saves a norm_crop2 (~0.6ms).
         _face_size = face_swapper.input_size[0]
         _aimg_dummy = np.empty((_face_size, _face_size, 3), dtype=np.uint8)
 
@@ -814,8 +813,7 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
         print(f"Error during face swap: {e}")
         return original_frame
 
-    # --- Post-swap Processing (Masking, Opacity, etc.) ---
-    # Now, work with the guaranteed uint8 'swapped_frame'
+    # --- Post-swap: mouth outline, Poisson blend, opacity ---
 
     if mouth_polygon is not None and getattr(modules.globals, "show_mouth_mask_box", False):
         outline = cv2.transform(
@@ -823,10 +821,8 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
         ).reshape(-1, 2).astype(np.int32)
         cv2.polylines(swapped_frame, [outline], True, (0, 255, 255), 2)
 
-    # --- Poisson Blending ---
-    # Mask derived from the swap's own affine (M) + swapped pixels (bgr_fake),
-    # so it tracks the swapped face exactly per-frame — no landmark jitter,
-    # no EMA, no lag. See _apply_poisson_blend.
+    # The Poisson mask follows the swap's own affine (M), so it tracks the
+    # swapped face exactly per-frame. See _apply_poisson_blend.
     if getattr(modules.globals, "poisson_blend", False):
         swapped_frame = _apply_poisson_blend(
             swapped_frame, original_frame, target_face, M, bgr_fake
@@ -836,12 +832,10 @@ def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
     if opacity >= 1.0:
         return swapped_frame.astype(np.uint8)
 
-    # Blend the original_frame with the (potentially mouth-masked) swapped_frame
     final_swapped_frame = gpu_add_weighted(original_frame.astype(np.uint8), 1 - opacity, swapped_frame.astype(np.uint8), opacity, 0)
     return final_swapped_frame.astype(np.uint8)
 
 
-# --- START: Helper function for interpolation and sharpening ---
 def draw_mask_debug(frame: Frame) -> Frame:
     """Overlay the last paste alpha on the frame (green painted, red held)."""
     alpha, affine = LAST_PASTE["alpha"], LAST_PASTE["affine"]
@@ -876,7 +870,7 @@ def draw_mask_debug(frame: Frame) -> Frame:
 
 
 def apply_post_processing(current_frame: Frame, swapped_face_bboxes: List[np.ndarray]) -> Frame:
-    """Applies sharpening and interpolation with Apple Silicon optimizations."""
+    """Sharpen the swapped faces and blend the frame with the previous output."""
     global PREVIOUS_FRAME_RESULT
 
     sharpness_value = getattr(modules.globals, "sharpness", 0.0)
@@ -889,22 +883,18 @@ def apply_post_processing(current_frame: Frame, swapped_face_bboxes: List[np.nda
 
     processed_frame = current_frame.copy()
 
-    # 1. Apply Sharpening (if enabled) with optimized kernel for Apple Silicon
+    # 1. Apply Sharpening (if enabled)
     sharpness_value = getattr(modules.globals, "sharpness", 0.0)
     if sharpness_value > 0.0 and swapped_face_bboxes:
         height, width = processed_frame.shape[:2]
         for bbox in swapped_face_bboxes:
-            # Ensure bbox is iterable and has 4 elements
             if not hasattr(bbox, '__iter__') or len(bbox) != 4:
-                # print(f"Warning: Invalid bbox format for sharpening: {bbox}") # Debug
                 continue
             x1, y1, x2, y2 = bbox
-            # Ensure coordinates are integers and within bounds
             try:
                  x1, y1 = max(0, int(x1)), max(0, int(y1))
                  x2, y2 = min(width, int(x2)), min(height, int(y2))
             except ValueError:
-                # print(f"Warning: Could not convert bbox coordinates to int: {bbox}") # Debug
                 continue
 
 
@@ -915,7 +905,6 @@ def apply_post_processing(current_frame: Frame, swapped_face_bboxes: List[np.nda
             if face_region.size == 0:
                 continue
 
-            # Apply sharpening (GPU-accelerated when CUDA OpenCV is available)
             try:
                 sigma = 2 if IS_APPLE_SILICON else 3
                 sharpened_region = gpu_sharpen(face_region, strength=sharpness_value, sigma=sigma)
@@ -932,27 +921,21 @@ def apply_post_processing(current_frame: Frame, swapped_face_bboxes: List[np.nda
 
     if enable_interpolation and 0 < interpolation_weight < 1:
         if PREVIOUS_FRAME_RESULT is not None and PREVIOUS_FRAME_RESULT.shape == processed_frame.shape and PREVIOUS_FRAME_RESULT.dtype == processed_frame.dtype:
-            # Perform interpolation
             try:
                  final_frame = gpu_add_weighted(
                     PREVIOUS_FRAME_RESULT, 1.0 - interpolation_weight,
                     processed_frame, interpolation_weight,
                     0
                  )
-                 # Ensure final frame is uint8
                  final_frame = np.clip(final_frame, 0, 255).astype(np.uint8)
             except cv2.error as interp_e:
-                 # print(f"Warning: OpenCV error during interpolation: {interp_e}") # Debug
-                 final_frame = processed_frame # Use current frame if interpolation fails
-                 PREVIOUS_FRAME_RESULT = None # Reset state if error occurs
+                 final_frame = processed_frame
+                 PREVIOUS_FRAME_RESULT = None
 
             # Update the state for the next frame *with the interpolated result*
             PREVIOUS_FRAME_RESULT = final_frame.copy()
         else:
             # If previous frame invalid or doesn't match, use current frame and update state
-            if PREVIOUS_FRAME_RESULT is not None and PREVIOUS_FRAME_RESULT.shape != processed_frame.shape:
-                # print("Info: Frame shape changed, resetting interpolation state.") # Debug
-                pass
             PREVIOUS_FRAME_RESULT = processed_frame.copy()
     else:
          # Interpolation is off or weight is invalid — no need to cache
@@ -960,7 +943,6 @@ def apply_post_processing(current_frame: Frame, swapped_face_bboxes: List[np.nda
 
 
     return final_frame
-# --- END: Helper function for interpolation and sharpening ---
 
 
 def process_frame(source_face: Face, temp_frame: Frame, target_face: Face = None) -> Frame:
@@ -1009,17 +991,15 @@ def process_frame_v2(temp_frame: Frame, temp_frame_path: str = "") -> Frame:
         PREVIOUS_FRAME_RESULT = None
         return temp_frame
 
-    processed_frame = temp_frame # Start with the input frame
-    swapped_face_bboxes = [] # Keep track of where swaps happened
+    processed_frame = temp_frame
+    swapped_face_bboxes = []
 
     # Determine source/target pairs based on mode
     source_target_pairs = []
 
-    # Ensure maps exist before accessing them
     source_target_map = getattr(modules.globals, "source_target_map", None)
     simple_map = getattr(modules.globals, "simple_map", None)
 
-    # Check if target is a file path (image or video) or live stream
     is_file_target = modules.globals.target_path and (is_image(modules.globals.target_path) or is_video(modules.globals.target_path))
 
     if is_file_target:
@@ -1031,28 +1011,28 @@ def process_frame_v2(temp_frame: Frame, temp_frame_path: str = "") -> Frame:
                     for map_data in source_target_map:
                         if is_image(modules.globals.target_path):
                             target_info = map_data.get("target", {})
-                            if target_info: # Check if target info exists
+                            if target_info:
                                 target_face = target_info.get("face")
                                 if target_face:
                                     source_target_pairs.append((source_face, target_face))
                         elif is_video(modules.globals.target_path):
                              # Find faces for the current frame_path in video map
                              target_frames_data = map_data.get("target_faces_in_frame", [])
-                             if target_frames_data: # Check if frame data exists
+                             if target_frames_data:
                                  target_frames = [f for f in target_frames_data if f and f.get("location") == temp_frame_path]
                                  for frame_data in target_frames:
                                      faces_in_frame = frame_data.get("faces", [])
-                                     if faces_in_frame: # Check if faces exist
+                                     if faces_in_frame:
                                          for target_face in faces_in_frame:
                                              source_target_pairs.append((source_face, target_face))
             else: # Single face or specific mapping
                  for map_data in source_target_map:
                     source_info = map_data.get("source", {})
                     if not source_info:
-                        continue # Skip if no source info
+                        continue
                     source_face = source_info.get("face")
                     if not source_face:
-                        continue # Skip if no source defined for this map entry
+                        continue
 
                     if is_image(modules.globals.target_path):
                         target_info = map_data.get("target", {})
@@ -1102,7 +1082,7 @@ def process_frame_v2(temp_frame: Frame, temp_frame_path: str = "") -> Frame:
                               return processed_frame # No embeddings to match
 
                           for i, target_embedding in enumerate(target_embeddings):
-                              if 0 <= i < len(source_faces): # Ensure source face exists for this embedding
+                              if 0 <= i < len(source_faces):
                                  closest_idx, _ = find_closest_centroid(detected_embeddings, target_embedding)
                                  if 0 <= closest_idx < len(detected_faces_with_embedding):
                                      source_target_pairs.append((source_faces[i], detected_faces_with_embedding[closest_idx]))
@@ -1114,16 +1094,15 @@ def process_frame_v2(temp_frame: Frame, temp_frame_path: str = "") -> Frame:
 
 
     # Perform swaps based on the collected pairs
-    current_swap_target = processed_frame.copy() # Apply swaps sequentially
+    current_swap_target = processed_frame.copy()
     for source_face, target_face in source_target_pairs:
         if source_face and target_face:
             current_swap_target = swap_face(source_face, target_face, current_swap_target)
             if target_face is not None and hasattr(target_face, "bbox") and target_face.bbox is not None:
                 swapped_face_bboxes.append(target_face.bbox.astype(int))
-    processed_frame = current_swap_target # Assign final result
+    processed_frame = current_swap_target
 
 
-    # Apply sharpening and interpolation
     final_frame = apply_post_processing(processed_frame, swapped_face_bboxes)
 
     return final_frame
@@ -1134,13 +1113,12 @@ def process_frames(
 ) -> None:
     """
     Processes a list of frame paths (typically for video).
-    Optimized with better memory management and caching.
     Iterates through frames, applies the appropriate swapping logic based on globals,
     and saves the result back to the frame path. Handles multi-threading via caller.
     """
     # Determine which processing function to use based on map_faces global setting
     use_v2 = getattr(modules.globals, "map_faces", False)
-    source_face = None # Initialize source_face
+    source_face = None
 
     # --- Pre-load source face only if needed (Simple Mode: map_faces=False) ---
     if not use_v2 and needs_source_face():
@@ -1158,15 +1136,12 @@ def process_frames(
                 if source_face is None:
                     update_status(f"Error: no usable source image among {paths}. Swaps will be skipped.", NAME)
             except Exception as e:
-                # Print the specific exception caught
                 import traceback
                 print(f"{NAME}: Caught exception during source image processing for {source_path}:")
-                traceback.print_exc() # Print the full traceback
+                traceback.print_exc()
                 update_status(f"Error during source image reading or analysis {source_path}: {e}", NAME)
-                # Log general exception during the process
 
     total_frames = len(temp_frame_paths)
-    # update_status(f"Processing {total_frames} frames. Use V2 (map_faces): {use_v2}", NAME) # Optional Debug
 
     # --- Stop processing entirely if in Simple Mode and source face is invalid ---
     if not use_v2 and source_face is None:
@@ -1176,14 +1151,12 @@ def process_frames(
             remaining_updates = total_frames - progress.n if hasattr(progress, 'n') else total_frames
             if remaining_updates > 0:
                 progress.update(remaining_updates)
-        return # Exit the function entirely
+        return
 
     # --- Process each frame path provided in the list ---
-    # Note: In the current core.py multi_process_frame, temp_frame_paths will usually contain only ONE path per call.
+    # processors/frame/core.multi_process_frame submits one path per call;
+    # a longer list works too.
     for i, temp_frame_path in enumerate(temp_frame_paths):
-        # update_status(f"Processing frame {i+1}/{total_frames}: {os.path.basename(temp_frame_path)}", NAME) # Optional Debug
-
-        # Read the target frame
         temp_frame = None
         try:
             temp_frame = imread_unicode(temp_frame_path)
@@ -1191,39 +1164,32 @@ def process_frames(
                 print(f"{NAME}: Error: Could not read frame: {temp_frame_path}, skipping.")
                 if progress:
                     progress.update(1)
-                continue # Skip this frame if read fails
+                continue
         except Exception as read_e:
             print(f"{NAME}: Error reading frame {temp_frame_path}: {read_e}, skipping.")
             if progress:
                 progress.update(1)
             continue
 
-        # Select processing function and execute
         result_frame = None
         try:
             if use_v2:
                 # V2 uses global maps and needs the frame path for lookup in video mode
-                # update_status(f"Using process_frame_v2 for: {os.path.basename(temp_frame_path)}", NAME) # Optional Debug
                 result_frame = process_frame_v2(temp_frame, temp_frame_path)
             else:
                 # Simple mode uses the pre-loaded source_face (already checked for validity above)
-                # update_status(f"Using process_frame (simple) for: {os.path.basename(temp_frame_path)}", NAME) # Optional Debug
-                result_frame = process_frame(source_face, temp_frame) # source_face is guaranteed to be valid here
+                result_frame = process_frame(source_face, temp_frame)
 
-            # Check if processing actually returned a frame
             if result_frame is None:
                  print(f"{NAME}: Warning: Processing returned None for frame {temp_frame_path}. Using original.")
                  result_frame = temp_frame
 
         except Exception as proc_e:
             print(f"{NAME}: Error processing frame {temp_frame_path}: {proc_e}")
-            # import traceback # Optional for detailed debugging
-            # traceback.print_exc()
-            result_frame = temp_frame # Use original frame on processing error
+            result_frame = temp_frame
 
-        # Write the result back to the same frame path with optimized compression
+        # Write the result back to the same frame path
         try:
-            # Use PNG compression level 3 (faster) instead of default 9
             write_success = imwrite_unicode(temp_frame_path, result_frame, [cv2.IMWRITE_PNG_COMPRESSION, 3])
             if not write_success:
                 print(f"{NAME}: Error: Failed to write processed frame to {temp_frame_path}")
@@ -1235,12 +1201,8 @@ def process_frames(
         if result_frame is not None:
             del result_frame
 
-        # Update progress bar
         if progress:
             progress.update(1)
-        # else: # Basic console progress (optional)
-        #     if (i + 1) % 10 == 0 or (i + 1) == total_frames: # Update every 10 frames or on last frame
-        #        update_status(f"Processed frame {i+1}/{total_frames}", NAME)
 
 
 def process_image(source_path: str, target_path: str, output_path: str) -> None:
@@ -1248,11 +1210,9 @@ def process_image(source_path: str, target_path: str, output_path: str) -> None:
     # --- Reset interpolation state for single image processing ---
     global PREVIOUS_FRAME_RESULT
     PREVIOUS_FRAME_RESULT = None
-    # ---
 
     use_v2 = getattr(modules.globals, "map_faces", False)
 
-    # Read target first
     try:
         target_frame = imread_unicode(target_path)
         if target_frame is None:
@@ -1292,7 +1252,6 @@ def process_image(source_path: str, target_path: str, output_path: str) -> None:
 
             result = process_frame(source_face, target_frame)
 
-        # Write the result if processing was successful
         if result is not None:
             write_success = imwrite_unicode(output_path, result)
             if write_success:
@@ -1300,13 +1259,10 @@ def process_image(source_path: str, target_path: str, output_path: str) -> None:
             else:
                 update_status(f"Error: Failed to write output image to {output_path}", NAME)
         else:
-            # This case might occur if process_frame/v2 returns None unexpectedly
             update_status("Image processing failed (result was None).", NAME)
 
     except Exception as proc_e:
          update_status(f"Error during image processing: {proc_e}", NAME)
-         # import traceback
-         # traceback.print_exc()
 
 
 def process_video(source_path: str, temp_frame_paths: List[str]) -> None:
@@ -1314,15 +1270,13 @@ def process_video(source_path: str, temp_frame_paths: List[str]) -> None:
     # --- Reset interpolation state before starting video processing ---
     global PREVIOUS_FRAME_RESULT
     PREVIOUS_FRAME_RESULT = None
-    # ---
 
     mode_desc = "'map_faces'" if getattr(modules.globals, "map_faces", False) else "'simple'"
     if getattr(modules.globals, "map_faces", False) and getattr(modules.globals, "many_faces", False):
         mode_desc += " and 'many_faces'. Using pre-analysis map."
     update_status(f"Processing video with {mode_desc} mode.", NAME)
 
-    # Pass the correct source_path (needed for simple mode in process_frames)
-    # The core processing logic handles calling the right frame function (process_frames)
+    # process_frames needs source_path in simple mode (map_faces off).
     modules.processors.frame.core.process_video(
-        source_path, temp_frame_paths, process_frames # Pass the newly modified process_frames
+        source_path, temp_frame_paths, process_frames
     )

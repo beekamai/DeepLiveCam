@@ -5,7 +5,6 @@ from typing import Optional, Tuple, Callable
 import platform
 import threading
 
-# Only import Windows-specific library if on Windows
 if platform.system() == "Windows":
     from pygrabber.dshow_graph import FilterGraph
 
@@ -25,10 +24,8 @@ class VideoCapturer:
         self._abandoned = False
         self._start_result = False
 
-        # Initialize Windows-specific components if on Windows
         if platform.system() == "Windows":
             self.graph = FilterGraph()
-            # Verify device exists
             devices = self.graph.get_input_devices()
             if self.device_index >= len(devices):
                 raise ValueError(
@@ -123,9 +120,8 @@ class VideoCapturer:
             if not self.cap or not self.cap.isOpened():
                 raise RuntimeError("Failed to open camera")
 
-            # Belt-and-braces: also set via cap.set() for backends that honor
-            # post-open changes (MSMF, V4L2). DSHOW ignores these, but the
-            # construction params above already handled it.
+            # Off Windows the capture was opened without construction params,
+            # so set format, size and fps now (V4L2 honours post-open changes).
             if platform.system() != "Windows":
                 self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
